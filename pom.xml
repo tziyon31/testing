@@ -7,10 +7,13 @@
     <groupId>com.lidar</groupId>
     <artifactId>simulator</artifactId>
     <version>99-SNAPSHOT</version>
+    <packaging>jar</packaging>
 
     <properties>
         <maven.compiler.target>1.8</maven.compiler.target>
         <maven.compiler.source>1.8</maven.compiler.source>
+        <lidar.telemetry.version>99-SNAPSHOT</lidar.telemetry.version>
+        <lidar.analytics.version>99-SNAPSHOT</lidar.analytics.version>
     </properties>
 
     <dependencies>
@@ -19,13 +22,13 @@
         <dependency>
             <groupId>com.lidar</groupId>
             <artifactId>telemetry</artifactId>
-            <version>99-SNAPSHOT</version>
+            <version>${lidar.telemetry.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>com.lidar</groupId>
             <artifactId>analytics</artifactId>
-            <version>99-SNAPSHOT</version>
+            <version>${lidar.analytics.version}</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
@@ -44,13 +47,37 @@
                         </manifest>
                     </archive>
                 </configuration>
-            </plugin>            
+            </plugin>
         </plugins>
     </build>
 
+    <profiles>
+        <profile>
+            <id>integration-tests</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <version>2.22.0</version>
+                        <executions>
+                            <execution>
+                                <goals>
+                                    <goal>integration-test</goal>
+                                    <goal>verify</goal>
+                                </goals>
+                                <phase>verify</phase>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+
     <distributionManagement>
         <repository>
-            <id>central</id>
+            <id>releases</id>
             <url>http://artifactory:8081/artifactory/libs-release-local</url>
         </repository>
 
@@ -59,5 +86,5 @@
             <url>http://artifactory:8081/artifactory/libs-snapshot-local</url>
         </snapshotRepository>
     </distributionManagement>
-    
+
 </project>
