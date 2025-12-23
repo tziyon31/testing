@@ -192,8 +192,9 @@ def runSimulatorShard(String mavenSettingsPath, String testsFile, String shardNa
       cp -f "../${testsFile}" tests.txt
       test -f "tests.txt"
 
-      SIMULATOR_VERSION=\$(mvn -q -s "${mavenSettingsPath}" -DforceStdout help:evaluate -Dexpression=project.version)
-      SIMULATOR_ARTIFACT=\$(mvn -q -s "${mavenSettingsPath}" -DforceStdout help:evaluate -Dexpression=project.artifactId)
+      
+      SIMULATOR_VERSION=\$(mvn -q -s "${mavenSettingsPath}" -f .. -DforceStdout help:evaluate -Dexpression=project.version)
+      SIMULATOR_ARTIFACT=\$(mvn -q -s "${mavenSettingsPath}" -f .. -DforceStdout help:evaluate -Dexpression=project.artifactId)
       SIMULATOR_JAR="../target/\${SIMULATOR_ARTIFACT}-\${SIMULATOR_VERSION}.jar"
 
       if [ ! -f "\${SIMULATOR_JAR}" ]; then
