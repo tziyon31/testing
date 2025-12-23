@@ -41,7 +41,7 @@ pipeline {
       }
     }
 
-    stage('Main: Build, Integration & Publish') {
+    stage('Main: Build') {
       when { anyOf { branch 'master'; branch 'main' } }
       steps {
         withCredentials([
@@ -55,20 +55,70 @@ pipeline {
             configFile(fileId: "${MAVEN_SETTINGS_FILE_ID}", variable: 'MAVEN_SETTINGS')
           ]) {
             script {
-              echo "=== Main branch: build + integration tests + publish ==="
-              
-              // Build simulator
+              echo "=== Main branch: BUILD simulator ==="
               sh '''
                 set -euo pipefail
-                echo "=== Building simulator ==="
                 mvn -s "${MAVEN_SETTINGS}" -U clean package
               '''
+            }
+          }
+        }
+      }
+    }
 
-              // Run integration tests with telemetry and analytics from Artifactory
-              runSimulatorWithTelemetryAndAnalytics(env.MAVEN_SETTINGS)
+    stage('Main: Integration') {
+      when { anyOf { branch 'master'; branch 'main' } }
+      steps {
+        withCredentials([
+          usernamePassword(
+            credentialsId: 'artifactory-jenkins',
+            usernameVariable: 'ARTIFACTORY_USERNAME',
+            passwordVariable: 'ARTIFACTORY_PASSWORD'
+          )
+        ]) {
+          configFileProvider([
+            configFile(fileId: "${MAVEN_SETTINGS_FILE_ID}", variable: 'MAVEN_SETTINGS')
+          ]) {
+            script {
+              echo "=== Main branch: PARALLEL integration tests ==="
 
-              // Publish to Artifactory
-              echo "=== Main branch: publish simulator to Artifactory (skip tests) ==="
+              // Split tests-full.txt into two roughly equal parts
+              sh '''
+                set -euo pipefail
+                split -n l/2 tests-full.txt tests-part-
+                mv tests-part-aa tests-part-1.txt
+                mv tests-part-ab tests-part-2.txt
+              '''
+
+              parallel(
+                shard1: {
+                  runSimulatorShard(env.MAVEN_SETTINGS, 'tests-part-1.txt', 'shard1')
+                },
+                shard2: {
+                  runSimulatorShard(env.MAVEN_SETTINGS, 'tests-part-2.txt', 'shard2')
+                }
+              )
+            }
+          }
+        }
+      }
+    }
+
+    stage('Main: Publish') {
+      when { anyOf { branch 'master'; branch 'main' } }
+      steps {
+        withCredentials([
+          usernamePassword(
+            credentialsId: 'artifactory-jenkins',
+            usernameVariable: 'ARTIFACTORY_USERNAME',
+            passwordVariable: 'ARTIFACTORY_PASSWORD'
+          )
+        ]) {
+          configFileProvider([
+            configFile(fileId: "${MAVEN_SETTINGS_FILE_ID}", variable: 'MAVEN_SETTINGS')
+          ]) {
+            script {
+              echo "=== Main branch: PUBLISH simulator to Artifactory (skip tests) ==="
               sh '''
                 set -euo pipefail
                 mvn -s "${MAVEN_SETTINGS}" -U deploy -DskipTests
@@ -86,16 +136,16 @@ pipeline {
 // Run simulator with telemetry and analytics from Artifactory
 // Note: tests-full.txt is in the same repo, so we just copy it
 def runSimulatorWithTelemetryAndAnalytics(String mavenSettingsPath) {
+  // Kept for backward compatibility if needed in other places;
+  // not used in the new parallel integration flow.
   sh """
     set -euo pipefail
 
-    echo "=== Preparing integration tests ==="
-    
-    # Copy tests-full.txt to tests.txt (simulator requirement)
+    echo "=== Preparing integration tests (single shard) ==="
+
     cp -f tests-full.txt tests.txt
     echo "Using test suite: tests-full.txt"
 
-    # Build simulator (already done, but ensure JAR exists)
     SIMULATOR_VERSION=\$(mvn -q -s "${mavenSettingsPath}" -DforceStdout help:evaluate -Dexpression=project.version)
     SIMULATOR_ARTIFACT=\$(mvn -q -s "${mavenSettingsPath}" -DforceStdout help:evaluate -Dexpression=project.artifactId)
     SIMULATOR_JAR="target/\${SIMULATOR_ARTIFACT}-\${SIMULATOR_VERSION}.jar"
@@ -105,9 +155,6 @@ def runSimulatorWithTelemetryAndAnalytics(String mavenSettingsPath) {
       exit 1
     fi
 
-    echo "Simulator JAR: \${SIMULATOR_JAR}"
-
-    # Download telemetry and analytics from Artifactory
     rm -rf deps
     mkdir -p deps
 
@@ -129,16 +176,55 @@ def runSimulatorWithTelemetryAndAnalytics(String mavenSettingsPath) {
       exit 1
     fi
 
-    echo "=== Using JARs ==="
-    ls -la "\${SIMULATOR_JAR}" "\${TELEMETRY_JAR}" "\${ANALYTICS_JAR}"
-
-    echo "=== Verifying tests.txt exists (simulator requirement) ==="
-    test -f "${WORKSPACE}/tests.txt"
-
-    echo "=== Running simulator (integration tests) ==="
+    echo "=== Running simulator (single shard) ==="
     java -cp "\${SIMULATOR_JAR}:\${TELEMETRY_JAR}:\${ANALYTICS_JAR}" com.lidar.simulation.Simulator
 
     echo "Integration tests PASSED."
   """
+}
+
+def runSimulatorShard(String mavenSettingsPath, String testsFile, String shardName) {
+  dir("it-${shardName}") {
+    sh """
+      set -euo pipefail
+
+      echo "=== [${shardName}] Preparing tests from ${testsFile} ==="
+      cp -f "../${testsFile}" tests.txt
+      test -f "tests.txt"
+
+      SIMULATOR_VERSION=\$(mvn -q -s "${mavenSettingsPath}" -DforceStdout help:evaluate -Dexpression=project.version)
+      SIMULATOR_ARTIFACT=\$(mvn -q -s "${mavenSettingsPath}" -DforceStdout help:evaluate -Dexpression=project.artifactId)
+      SIMULATOR_JAR="../target/\${SIMULATOR_ARTIFACT}-\${SIMULATOR_VERSION}.jar"
+
+      if [ ! -f "\${SIMULATOR_JAR}" ]; then
+        echo "ERROR: Simulator JAR not found: \${SIMULATOR_JAR}"
+        exit 1
+      fi
+
+      rm -rf deps
+      mkdir -p deps
+
+      echo "=== [${shardName}] Downloading telemetry and analytics from Artifactory ==="
+      mvn -s "${mavenSettingsPath}" -U dependency:copy -Dtransitive=false \\
+        -Dartifact=com.lidar:telemetry:99-SNAPSHOT:jar \\
+        -DoutputDirectory=deps
+
+      mvn -s "${mavenSettingsPath}" -U dependency:copy -Dtransitive=false \\
+        -Dartifact=com.lidar:analytics:99-SNAPSHOT:jar \\
+        -DoutputDirectory=deps
+
+      TELEMETRY_JAR=\$(ls -1 deps/telemetry-*.jar | head -n 1)
+      ANALYTICS_JAR=\$(ls -1 deps/analytics-*.jar | head -n 1)
+
+      if [ -z "\${TELEMETRY_JAR}" ] || [ -z "\${ANALYTICS_JAR}" ]; then
+        echo "ERROR: Could not find telemetry or analytics JARs"
+        ls -la deps || true
+        exit 1
+      fi
+
+      echo "=== [${shardName}] Running simulator ==="
+      java -cp "\${SIMULATOR_JAR}:\${TELEMETRY_JAR}:\${ANALYTICS_JAR}" com.lidar.simulation.Simulator
+    """
+  }
 }
 
